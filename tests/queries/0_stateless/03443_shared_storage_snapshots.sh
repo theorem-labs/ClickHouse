@@ -172,12 +172,13 @@ function test_views()
     expect "A read in the query and a read in a DEFINER view, snapshot sharing enabled" "$around" --enable_shared_storage_snapshot_in_query=1
     expect "A read in the query and a read in a DEFINER view, snapshot sharing disabled" "$around" --enable_shared_storage_snapshot_in_query=0
 
+    # SYNC: a view dropped without it still names its definer until the server removes it, and DROP USER would fail.
     $CLICKHOUSE_CLIENT -nm --query "
-    DROP VIEW v_definer_over_definer;
-    DROP VIEW v_invoker_over_definer;
-    DROP VIEW v_definer_rows;
-    DROP VIEW v_definer_all;
-    DROP VIEW v_definer;
+    DROP VIEW v_definer_over_definer SYNC;
+    DROP VIEW v_invoker_over_definer SYNC;
+    DROP VIEW v_definer_rows SYNC;
+    DROP VIEW v_definer_all SYNC;
+    DROP VIEW v_definer SYNC;
     DROP ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
     DROP ROW POLICY p_all_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
     DROP USER $definer_user, $reader_user;
