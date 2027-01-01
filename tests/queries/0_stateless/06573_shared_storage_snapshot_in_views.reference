@@ -1,18 +1,24 @@
-Rows the definer sees: 1
-The reader reads the table: 1 ACCESS_DENIED
+Rows the invoker and the definer see in one query: 2	1
+The reader reads the table: ACCESS_DENIED
 definer_shared: 1
 definer_not_shared: 1
 invoker_over_definer_shared: 1
 definer_over_definer_shared: 1
 reader_shared: 1
+reader_not_shared: 1
+around_definer_shared: 1
+around_definer_not_shared: 1
 Refreshes	1	[1,2]
 Refreshes	0	[1,2]
 Insert-triggered	[1,1]
+around_definer_not_shared	0
+around_definer_shared	1
 definer_not_shared	0
 definer_over_definer_shared	1
 definer_shared	1
 insert_triggered_not_shared	0
 insert_triggered_shared	1
 invoker_over_definer_shared	1
+reader_not_shared	0
 reader_shared	1
 Refreshes reusing a snapshot	2	4

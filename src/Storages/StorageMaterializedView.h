@@ -17,6 +17,7 @@ class IDatabase;
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
 enum class DeferredTable : uint8_t;
+class QueryMetadataCache;
 
 class StorageMaterializedView final : public StorageWithCommonVirtualColumns, WithMutableContext
 {
@@ -200,7 +201,10 @@ private:
     /// form the insert-select query.
     /// out_temp_table_id may be assigned before throwing an exception, in which case the caller
     /// must drop the temp table before rethrowing.
-    std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope>
+    /// With `enable_shared_storage_snapshot_in_query`, also returns the owner of the cache of table snapshots
+    /// of the query, set on `refresh_context` before the query is first analyzed. The caller keeps it until
+    /// the query is planned.
+    std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope, std::shared_ptr<QueryMetadataCache>>
     prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
         const CursorTreeNodePtr & stream_cursor) const;
     std::optional<StorageID> exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const;

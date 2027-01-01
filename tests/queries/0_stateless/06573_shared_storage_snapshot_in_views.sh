@@ -26,9 +26,11 @@ CREATE USER $reader_user IDENTIFIED WITH no_password;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.events TO $definer_user;
 -- The definer sees only the rows of user 2: the shared snapshot must not lift its row policy.
 CREATE ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events USING user_id = 2 TO $definer_user;
+CREATE ROW POLICY p_all_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events USING 1 TO ALL EXCEPT $definer_user;
 
 CREATE VIEW v_definer DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT count() FROM events WHERE $condition;
 CREATE VIEW v_definer_all DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT count() FROM events;
+CREATE VIEW v_definer_rows DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT _part, _part_offset FROM events;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v_definer TO $definer_user;
 CREATE VIEW v_invoker_over_definer SQL SECURITY INVOKER AS SELECT * FROM v_definer;
 CREATE VIEW v_definer_over_definer DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT * FROM v_definer;
@@ -36,8 +38,9 @@ CREATE VIEW v_definer_over_definer DEFINER = $definer_user SQL SECURITY DEFINER 
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v_definer_over_definer TO $reader_user;
 "
 
-echo "Rows the definer sees: $($CLICKHOUSE_CLIENT --query "SELECT * FROM v_definer_all")"
-echo "The reader reads the table: $($CLICKHOUSE_CLIENT --user "$reader_user" --query "SELECT count() FROM events" 2>&1 | grep -c ACCESS_DENIED) ACCESS_DENIED"
+# One snapshot, two identities: the invoker reads both rows, the definer only the row its policy allows.
+echo "Rows the invoker and the definer see in one query: $($CLICKHOUSE_CLIENT --enable_shared_storage_snapshot_in_query 1 --query "SELECT (SELECT count() FROM events), (SELECT * FROM v_definer_all)")"
+echo "The reader reads the table: $($CLICKHOUSE_CLIENT --user "$reader_user" --query "SELECT count() FROM events" 2>&1 | grep -q ACCESS_DENIED && echo ACCESS_DENIED)"
 
 # read_view <log_comment> <sharing> <query> [client arguments...]
 function read_view()
@@ -52,6 +55,9 @@ read_view definer_not_shared 0 "SELECT * FROM v_definer"
 read_view invoker_over_definer_shared 1 "SELECT * FROM v_invoker_over_definer"
 read_view definer_over_definer_shared 1 "SELECT * FROM v_definer_over_definer"
 read_view reader_shared 1 "SELECT * FROM v_definer_over_definer" --user "$reader_user"
+read_view reader_not_shared 0 "SELECT * FROM v_definer_over_definer" --user "$reader_user"
+read_view around_definer_shared 1 "SELECT count() FROM events WHERE (_part, _part_offset) IN (SELECT * FROM v_definer_rows)"
+read_view around_definer_not_shared 0 "SELECT count() FROM events WHERE (_part, _part_offset) IN (SELECT * FROM v_definer_rows)"
 
 # Two refreshes of each view. The second refresh must take a new snapshot and see the new row.
 $CLICKHOUSE_CLIENT -nm --query "
@@ -90,7 +96,8 @@ SELECT log_comment, ProfileEvents['SharedStorageSnapshotReused'] > 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('definer_shared', 'definer_not_shared', 'invoker_over_definer_shared', 'definer_over_definer_shared',
-                        'reader_shared', 'insert_triggered_shared', 'insert_triggered_not_shared')
+                        'reader_shared', 'reader_not_shared', 'around_definer_shared', 'around_definer_not_shared',
+                        'insert_triggered_shared', 'insert_triggered_not_shared')
 ORDER BY log_comment;
 
 -- The refreshes are logged as internal INSERT queries into the target table.
@@ -109,9 +116,11 @@ DROP VIEW rmv_not_shared;
 DROP TABLE rmv_dst;
 DROP VIEW v_definer_over_definer;
 DROP VIEW v_invoker_over_definer;
+DROP VIEW v_definer_rows;
 DROP VIEW v_definer_all;
 DROP VIEW v_definer;
 DROP ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
+DROP ROW POLICY p_all_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
 DROP USER $definer_user, $reader_user;
 DROP TABLE events;
 "

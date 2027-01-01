@@ -9960,6 +9960,8 @@ QueryMetadataCachePtr Context::getQueryMetadataCache() const
 
 void Context::setQueryMetadataCache(const QueryMetadataCachePtr & query_metadata_cache_)
 {
+    /// A null cache does not turn the sharing off for a context that is not a query context:
+    /// `getQueryMetadataCache` then takes the cache of the query context.
     query_metadata_cache = query_metadata_cache_;
 }
 
