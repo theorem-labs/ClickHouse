@@ -20,6 +20,7 @@
 #include <Core/Streaming/CursorTree.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/SystemCommands/SystemCommandsReplication.h>
@@ -64,6 +65,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_shared_storage_snapshot_in_query;
     extern const SettingsBool fsync_metadata;
     extern const SettingsUInt64 log_queries_cut_to_length;
     extern const SettingsBool stop_refreshable_materialized_views_on_startup;
@@ -1773,6 +1775,19 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
             /// Run the query.
 
+            /// A refresh does not go through `executeQuery`, which owns the cache of table snapshots of a query
+            /// (`enable_shared_storage_snapshot_in_query`), so own it here, for the planning of the query: every
+            /// read of one table in the query of the view then uses one snapshot, and the next refresh takes new
+            /// ones. After `prepareRefresh`, which applies the `SETTINGS` of the query and whose `CREATE` of the
+            /// temporary table clears the cache. Released when the pipeline is built, as in `executeQuery`: the
+            /// reads hold their snapshots, and the cache would only keep the tables alive.
+            QueryMetadataCachePtr query_metadata_cache;
+            if (refresh_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+            {
+                query_metadata_cache = std::make_shared<QueryMetadataCache>();
+                refresh_context->setQueryMetadataCache(query_metadata_cache);
+            }
+
             InterpreterInsertQuery interpreter(
                 refresh_query,
                 refresh_context,
@@ -1781,6 +1796,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* no_destination */ false,
                 /* async_isnert */ false);
             BlockIO block_io = interpreter.execute();
+            query_metadata_cache.reset();
             QueryPipeline & pipeline = block_io.pipeline;
             /// The read progress, the read limits and the read quota are accounted through the process-list element.
             pipeline.setProcessListElement(process_list_entry->getQueryStatus());
