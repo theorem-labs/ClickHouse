@@ -1006,12 +1006,18 @@ public:
     std::optional<ColumnDefaultnessStats>
     getColumnDefaultnessStats(const String & column_name, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
+    /// The rows of the parts of `storage_snapshot` that the row scan of the query reads. With
+    /// `enable_shared_storage_snapshot_in_query` every read of this table in the query reads the same snapshot,
+    /// so the count agrees with them. Gives none for the snapshot of another storage, and falls back to `totalRows` for a
+    /// snapshot without parts and in a transaction on a storage without transactions.
+    std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
+
 protected:
-    /// Filters the parts of the query's storage snapshot to consult when aggregating whole-table column statistics.
-    /// The base keeps the parts up to the block numbers allocated by a lightweight update, if the query is a part
-    /// of one (`Context::getPartitionIdToMaxBlock`); `StorageReplicatedMergeTree` overrides this
-    /// to also honor `select_sequential_consistency` the same way `totalRows` does.
-    virtual DataPartsVector filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const;
+    /// Filters the parts of the query's storage snapshot to the parts that its row scan reads, for the row count and
+    /// the column statistics taken from the parts instead. The base keeps the parts up to the block numbers allocated
+    /// by a lightweight update, if the query is a part of one (`Context::getPartitionIdToMaxBlock`);
+    /// `StorageReplicatedMergeTree` overrides this to also honor `select_sequential_consistency` the same way its read does.
+    virtual DataPartsVector filterSnapshotPartsToRead(DataPartsVector parts, ContextPtr query_context) const;
 public:
 
     size_t getAllPartsCount() const;

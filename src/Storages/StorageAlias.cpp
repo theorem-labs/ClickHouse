@@ -854,6 +854,17 @@ std::optional<UInt64> StorageAlias::totalRows(ContextPtr query_context) const
     return target ? target->totalRows(query_context) : std::optional<UInt64>{};
 }
 
+/// The snapshot is the target's (`getStorageSnapshot`), so the count is the target's count of it, asked one hop at a
+/// time for the same access checks as `totalRows`.
+std::optional<UInt64> StorageAlias::totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))
+        return {};
+
+    auto target = tryGetTargetTable();
+    return target ? target->totalRowsInSnapshot(storage_snapshot, query_context) : std::optional<UInt64>{};
+}
+
 std::optional<UInt64> StorageAlias::totalBytes(ContextPtr query_context) const
 {
     if (!isDeclaredTargetGranted(query_context, AccessType::SHOW_TABLES, {}))

@@ -947,6 +947,8 @@ public:
     /// Passed context pointer must not be `nullptr`.
     virtual std::optional<UInt64> totalRows(ContextPtr) const { return {}; }
 
+    /// Same as `totalRows`, but counts the rows of `storage_snapshot`, the snapshot of this table that the query reads.
+    /// The default counts the live table.
     virtual std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr query_context) const
     {
         return totalRows(query_context);

@@ -658,10 +658,9 @@ bool applyTrivialCountIfPossible(
         return false;
 
     /// Get number of rows.
-    /// MergeTree maintains total count for all parts in Active state and it simply returns that number for trivial
-    /// `select count() from table` query. But if we have current transaction, then we should return number of rows in current snapshot
-    /// (that may include parts in Outdated state), so the totalRows for transactional case should return the number of rows visible for
-    /// the current transaction.
+    /// MergeTree counts the rows of the parts of the table's storage snapshot, which the other reads of the table in the
+    /// query also read when they share it (`enable_shared_storage_snapshot_in_query`). In a transaction these are the parts
+    /// visible to it (that may include parts in Outdated state).
     const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
     std::optional<UInt64> num_rows = storage->totalRowsInSnapshot(storage_snapshot, query_context);
     if (!num_rows)
@@ -2096,7 +2095,7 @@ bool canAnswerWholeTableAggregateFromMetadata(
     const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
     const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-    /// `totalRows` and the column stats describe the live table, not the snapshot pinned for this query.
+    /// Not every storage counts the snapshot pinned for this query: e.g. `StorageMemory::totalRows` counts the live table.
     if (context->getPinnedStorageSnapshot(storage->getStorageID().uuid))
         return false;
 

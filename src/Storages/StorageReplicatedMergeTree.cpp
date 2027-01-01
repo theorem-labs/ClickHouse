@@ -6855,12 +6855,12 @@ std::optional<UInt64> StorageReplicatedMergeTree::totalRowsByPartitionPredicate(
 }
 
 MergeTreeData::DataPartsVector
-StorageReplicatedMergeTree::filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const
+StorageReplicatedMergeTree::filterSnapshotPartsToRead(DataPartsVector parts, ContextPtr query_context) const
 {
     /// Without `select_sequential_consistency` the row scan reads the parts up to the block numbers allocated
     /// by a lightweight update, if the query is a part of one (see `readLocalImpl`), the same as the base does.
     if (!query_context->getSettingsRef()[Setting::select_sequential_consistency])
-        return MergeTreeData::filterPartsForColumnDefaultnessStats(std::move(parts), query_context);
+        return MergeTreeData::filterSnapshotPartsToRead(std::move(parts), query_context);
 
     /// With it, the row scan uses the quorum boundary clamped by those block numbers, which is not the same
     /// as applying both filters one after another: a partition that the lightweight update did not allocate
