@@ -16,3 +16,9 @@ Two refreshes, snapshot sharing enabled: 1 2
 Two refreshes, snapshot sharing disabled: 0 0
 Insert-triggered DEFINER view, snapshot sharing enabled: 1
 Insert-triggered DEFINER view, snapshot sharing disabled: 0
+Trivial count, snapshot sharing enabled: 1
+Trivial count in a DEFINER view, snapshot sharing enabled: 1
+Count with a sparsity filter, snapshot sharing enabled: 1
+Trivial count, snapshot sharing disabled: 0
+Trivial count in a DEFINER view, snapshot sharing disabled: 0
+Count with a sparsity filter, snapshot sharing disabled: 0

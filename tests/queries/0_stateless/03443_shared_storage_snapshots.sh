@@ -6,12 +6,15 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The last snapshot of `events` that a query takes waits in the artificial delay while `OPTIMIZE` merges the
-# parts of `events`. All reads of `events` in the query use one snapshot only if it is shared: then the
-# query returns 1, otherwise 0.
+# The last snapshot of `events` that a query takes waits in the artificial delay while `$change` changes
+# `events`. All reads of `events` in the query use one snapshot only if it is shared: then the query returns 1,
+# otherwise 0.
 condition="(_part, _part_offset) IN (SELECT _part, _part_offset FROM events WHERE user_id = 2)"
 
-# The artificial delay before each snapshot of `events`, in seconds. The merge must finish inside one delay.
+# What changes `events` in the delay of the last snapshot: a merge of its parts. A test function can set it with `local`.
+change="OPTIMIZE TABLE events FINAL"
+
+# The artificial delay before each snapshot of `events`, in seconds. The change must finish inside one delay.
 delay=3
 injecting='Injecting {}ms artificial delay before taking storage snapshot'
 finished='Finished {}ms artificial delay before taking storage snapshot'
@@ -29,7 +32,9 @@ function create_events()
         user_id UInt32,
         value UInt32
     ) ENGINE = MergeTree()
-    ORDER BY user_id;
+    ORDER BY user_id
+    -- The exact number of defaults of each column in each part, for a count with a sparsity filter.
+    SETTINGS ratio_of_defaults_for_sparse_serialization = 0.9, compute_exact_num_defaults_for_sparse_columns = 1;
 
     TRUNCATE TABLE events;
     INSERT INTO events VALUES (1, 100);
@@ -63,8 +68,8 @@ function count_snapshots()
 
 # race <snapshots> <query> [client arguments...]
 # Runs the query with the artificial delay before each snapshot of `events`. While its last snapshot, number
-# <snapshots>, waits in the delay, merges the parts of `events`. Prints what the query printed, or "missed"
-# if the merge did not finish inside that delay: then the result does not show whether the snapshot is shared.
+# <snapshots>, waits in the delay, runs `$change`. Prints what the query printed, or "missed" if the change
+# did not finish inside that delay: then the result does not show whether the snapshot is shared.
 function race()
 {
     local snapshots=$1 && shift
@@ -85,8 +90,8 @@ function race()
     done
 
     if [ $in_window -eq 1 ]; then
-        $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE events FINAL"
-        # The last snapshot is taken after its delay: the merge is in the window only if that delay did not finish.
+        $CLICKHOUSE_CLIENT --query "$change"
+        # The last snapshot is taken after its delay: the change is in the window only if that delay did not finish.
         if [ "$(count_log "$start" "$finished")" -ge "$snapshots" ]; then
             in_window=0
         fi
@@ -101,7 +106,7 @@ function race()
 }
 
 # expect <name> <query> [client arguments...]
-# Prints the result of the query from the first run in which the merge lands in the delay of its last snapshot.
+# Prints the result of the query from the first run in which the change lands in the delay of its last snapshot.
 function expect()
 {
     local name=$1 && shift
@@ -116,7 +121,7 @@ function expect()
             return
         fi
     done
-    echo "$name: the merge missed the delay in all 10 runs ($snapshots snapshots)"
+    echo "$name: the change missed the delay in all 10 runs ($snapshots snapshots)"
 }
 
 function test_direct()
@@ -248,10 +253,37 @@ function test_insert_triggered_view()
     "
 }
 
+# Counts answered from the metadata of the parts must count the rows of the same snapshot as the other reads:
+# `count()` without a filter (the trivial count), and `count()` with a filter that splits the rows of a column
+# into defaults and non-defaults (from `num_defaults`). The first scalar subquery reads the rows, then a row is
+# inserted in the delay of the last snapshot, which the count takes: a check of a read against a count has this order.
+function test_counts()
+{
+    local change="INSERT INTO events VALUES (3, 300)"
+    local counts=(--optimize_trivial_count_query=1 --optimize_trivial_count_with_sparsity_filter=1)
+    local read="(SELECT count() FROM events WHERE value >= 100)"
+    # Named, because a view's column name must not depend on how its subqueries are numbered.
+    local trivial="SELECT $read = (SELECT count() FROM events) AS same"
+    local sparsity="SELECT $read = (SELECT count() FROM events WHERE value != 0) AS same"
+
+    $CLICKHOUSE_CLIENT --query "CREATE VIEW v_count DEFINER = CURRENT_USER SQL SECURITY DEFINER AS $trivial"
+
+    local sharing state
+    for sharing in 1 0; do
+        state=$([ "$sharing" -eq 1 ] && echo enabled || echo disabled)
+        expect "Trivial count, snapshot sharing $state" "$trivial" --enable_shared_storage_snapshot_in_query=$sharing "${counts[@]}"
+        expect "Trivial count in a DEFINER view, snapshot sharing $state" "SELECT * FROM v_count" --enable_shared_storage_snapshot_in_query=$sharing "${counts[@]}"
+        expect "Count with a sparsity filter, snapshot sharing $state" "$sparsity" --enable_shared_storage_snapshot_in_query=$sharing "${counts[@]}"
+    done
+
+    $CLICKHOUSE_CLIENT --query "DROP VIEW v_count SYNC"
+}
+
 test_direct
 test_views
 test_refresh
 test_insert_triggered_view
+test_counts
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE events"
 rm -f "$out"

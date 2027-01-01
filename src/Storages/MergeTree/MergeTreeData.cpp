@@ -9593,7 +9593,7 @@ MergeTreeData::getColumnDefaultnessStats(const String & column_name, const Stora
     parts.reserve(snapshot_data.parts->size());
     for (const auto & part_with_ranges : *snapshot_data.parts)
         parts.push_back(part_with_ranges.data_part);
-    parts = filterPartsForColumnDefaultnessStats(std::move(parts), query_context);
+    parts = filterSnapshotPartsToRead(std::move(parts), query_context);
 
     /// Pending metadata mutations (`RENAME COLUMN`, `DROP COLUMN` possibly followed by re-adding a
     /// column with the same name) are applied to reads on the fly, while `serialization.json`
@@ -9695,12 +9695,12 @@ MergeTreeData::getColumnDefaultnessStats(const String & column_name, const Stora
 }
 
 MergeTreeData::DataPartsVector
-MergeTreeData::filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const
+MergeTreeData::filterSnapshotPartsToRead(DataPartsVector parts, ContextPtr query_context) const
 {
     /// The storage snapshot of the query is taken before the parts are filtered for reading.
     /// A query that is a part of a lightweight update reads only the parts up to the block numbers allocated
-    /// by the update (see `MergeTreeDataSelectExecutor::selectPartsToRead`), so the stats must not
-    /// include the parts inserted after that, the same as the row scan of the query does not read them.
+    /// by the update (see `MergeTreeDataSelectExecutor::selectPartsToRead`), so the parts inserted after that
+    /// are left out, the same as the row scan of the query does not read them.
     if (auto max_block_numbers_to_read = query_context->getPartitionIdToMaxBlock(getStorageID().uuid))
     {
         std::erase_if(parts, [&](const DataPartPtr & part)
@@ -9710,6 +9710,44 @@ MergeTreeData::filterPartsForColumnDefaultnessStats(DataPartsVector parts, Conte
         });
     }
     return parts;
+}
+
+std::optional<UInt64> MergeTreeData::totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
+{
+    if (!storage_snapshot)
+        return totalRows(query_context);
+
+    /// The snapshot of another storage: an `Alias` whose target was replaced after the snapshot was taken. The reads scan
+    /// that snapshot, so give no count, and the count scans it too.
+    if (&storage_snapshot->storage != this)
+        return {};
+
+    if (!storage_snapshot->data)
+        return totalRows(query_context);
+
+    /// A snapshot without parts (`getStorageSnapshotWithoutData`).
+    const auto & snapshot_data = assert_cast<const SnapshotData &>(*storage_snapshot->data);
+    if (!snapshot_data.parts)
+        return totalRows(query_context);
+
+    /// A transaction on a storage without transactions: keep the answer of `totalRows`, which is none for
+    /// `StorageReplicatedMergeTree`.
+    if (!supportsTransactions() && query_context->getCurrentTransaction())
+        return totalRows(query_context);
+
+    /// The snapshot lists only the regular parts: patch parts are in its mutations snapshot. With a unique key
+    /// they are the parts visible at its delete bitmap snapshot, which also gives their live rows.
+    DataPartsVector parts;
+    parts.reserve(snapshot_data.parts->size());
+    for (const auto & part_with_ranges : *snapshot_data.parts)
+        parts.push_back(part_with_ranges.data_part);
+    parts = filterSnapshotPartsToRead(std::move(parts), query_context);
+
+    const auto & uk_read_snapshot = snapshot_data.uk_read_snapshot;
+    UInt64 res = 0;
+    for (const auto & part : parts)
+        res += uk_read_snapshot ? uk_read_snapshot->liveRows(*part) : part->rows_count;
+    return res;
 }
 
 size_t MergeTreeData::getActivePartsCount() const

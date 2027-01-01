@@ -2552,7 +2552,7 @@ std::optional<UInt64> InterpreterSelectQuery::getTrivialCount(UInt64 allow_exper
         && (allow_experimental_parallel_reading_from_replicas == 0)
         && !empty_result_for_aggregation_by_empty_set
         && storage
-        /// `totalRows` counts the live table, not the snapshot pinned for this query.
+        /// `totalRowsByPartitionPredicate` and some `totalRows` count the live table, not the snapshot pinned for this query.
         && !context->getPinnedStorageSnapshot(storage->getStorageID().uuid)
         && query_info.filter_asts.empty()
         && query_analyzer->hasAggregation()
