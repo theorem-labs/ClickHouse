@@ -139,6 +139,9 @@ not running as them cancels nothing and throws a `NOTHING_TO_KILL` exception by 
 [`kill_throw_if_noop`](/operations/settings/settings#kill_throw_if_noop) set to `false`, it returns no rows instead;
 a user who holds `KILL QUERY` but not that `SELECT` is refused for want of the `SELECT`.
 Any other `WHERE` condition, and `ON CLUSTER`, keep requiring the grants described above.
+With the [`kill_query_by_id_requires_processes_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
+server setting turned on, none of this applies: `KILL QUERY WHERE query_id = '<id>'` reads `system.processes` like any other
+`KILL QUERY`, so a user without `SELECT` on it gets an `ACCESS_DENIED` exception.
 
 By default, the asynchronous version of queries is used (`ASYNC`), which does not wait for confirmation that queries have stopped.
 

@@ -233,6 +233,11 @@ public:
     void setInheritTableSecretsRequiresGrant(bool enable) { inherit_table_secrets_requires_grant = enable; }
     bool doesInheritTableSecretsRequireGrant() const { return inherit_table_secrets_requires_grant; }
 
+    /// Whether `KILL QUERY WHERE query_id = '<id>'` requires `SELECT` on `system.processes` as every other `KILL QUERY` does,
+    /// instead of letting a user without it cancel a query of the same user by its id.
+    void setKillQueryByIdRequiresProcessesGrant(bool enable) { kill_query_by_id_requires_processes_grant = enable; }
+    bool doesKillQueryByIdRequireProcessesGrant() const { return kill_query_by_id_requires_processes_grant; }
+
     /// Enable/disable the IMPERSONATE feature (EXECUTE AS target_user).
     void setImpersonateUserAllowed(bool allow) { allow_impersonate_user = allow; }
     bool isImpersonateUserAllowed() const { return allow_impersonate_user; }
@@ -388,6 +393,7 @@ private:
     std::atomic_bool settings_constraints_replace_previous = false;
     std::atomic_bool table_engines_require_grant = false;
     std::atomic_bool inherit_table_secrets_requires_grant = false;
+    std::atomic_bool kill_query_by_id_requires_processes_grant = false;
     std::atomic_bool throw_on_invalid_replicated_access_entities = false;
     std::atomic_bool throw_on_ambiguous_user_or_role_names = false;
     std::atomic_bool forbid_sql_access_entities_targeting_users_config = false;
