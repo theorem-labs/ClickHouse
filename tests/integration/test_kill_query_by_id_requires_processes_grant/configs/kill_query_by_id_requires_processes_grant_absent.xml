@@ -1,0 +1,5 @@
+<clickhouse>
+    <access_control_improvements>
+        <kill_query_by_id_requires_processes_grant remove="1"/>
+    </access_control_improvements>
+</clickhouse>

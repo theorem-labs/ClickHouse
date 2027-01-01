@@ -918,6 +918,12 @@
              By default this setting is true. -->
         <inherit_table_secrets_requires_grant>true</inherit_table_secrets_requires_grant>
 
+        <!-- Whether "KILL QUERY WHERE query_id = '<id>'" requires SELECT on system.processes, as every other KILL QUERY does.
+             If false, a user without that grant can cancel a query that runs as the same user by naming its id in this statement,
+             so clients that log in as one user can cancel each other's queries with it.
+             By default this setting is false. -->
+        <kill_query_by_id_requires_processes_grant>false</kill_query_by_id_requires_processes_grant>
+
         <!-- Whether `SET ROLE` and `SET DEFAULT ROLE` are refused when the session or the query is readonly.
              By default this setting is true. -->
         <readonly_restricts_set_role>true</readonly_restricts_set_role>

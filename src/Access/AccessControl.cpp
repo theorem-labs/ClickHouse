@@ -397,6 +397,10 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     /// Defaults to false for backwards compatibility: such dictionaries used to read as the `default` user with an empty password.
     setDictionariesWithoutCredentialsUseSQLSecurity(config_.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
+    /// Defaults to false, which keeps the behaviour since 26.10: a user without SELECT on `system.processes`
+    /// can cancel a query of the same user by its id.
+    setKillQueryByIdRequiresProcessesGrant(config_.getBool("access_control_improvements.kill_query_by_id_requires_processes_grant", false));
+
     ServerSettings server_settings;
     server_settings.loadSettingsFromConfig(config_);
     if (server_settings[ServerSetting::totp_track_used_codes_in_keeper])
