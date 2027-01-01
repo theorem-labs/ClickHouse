@@ -110,20 +110,21 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND is_internal = 
     AND query LIKE '%INSERT INTO ${CLICKHOUSE_DATABASE}.rmv_dst%';
 "
 
+# SYNC: a view dropped without it still names its definer until the server removes it, and DROP USER would fail.
 $CLICKHOUSE_CLIENT -nm --query "
-DROP VIEW mv;
-DROP TABLE mv_dst;
-DROP TABLE src;
-DROP VIEW rmv_shared;
-DROP VIEW rmv_not_shared;
-DROP TABLE rmv_dst;
-DROP VIEW v_definer_over_definer;
-DROP VIEW v_invoker_over_definer;
-DROP VIEW v_definer_rows;
-DROP VIEW v_definer_all;
-DROP VIEW v_definer;
+DROP VIEW mv SYNC;
+DROP TABLE mv_dst SYNC;
+DROP TABLE src SYNC;
+DROP VIEW rmv_shared SYNC;
+DROP VIEW rmv_not_shared SYNC;
+DROP TABLE rmv_dst SYNC;
+DROP VIEW v_definer_over_definer SYNC;
+DROP VIEW v_invoker_over_definer SYNC;
+DROP VIEW v_definer_rows SYNC;
+DROP VIEW v_definer_all SYNC;
+DROP VIEW v_definer SYNC;
 DROP ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
 DROP ROW POLICY p_all_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
 DROP USER $definer_user, $reader_user;
-DROP TABLE events;
+DROP TABLE events SYNC;
 "
