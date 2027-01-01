@@ -71,6 +71,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_shared_storage_snapshot_in_query;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
 }
@@ -872,7 +873,7 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     return refresh_context;
 }
 
-std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope>
+std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope, QueryMetadataCachePtr>
 StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
     const CursorTreeNodePtr & stream_cursor) const
 {
@@ -962,6 +963,18 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
     // Create a thread group for the query.
     auto query_scope = QueryScope::create(refresh_context);
 
+    /// A refresh does not go through `executeQuery`, which owns the cache of table snapshots of a query
+    /// (`enable_shared_storage_snapshot_in_query`). Own one from here, so that the header below and the query
+    /// that the caller plans read each table from one snapshot, and the next refresh takes new ones. Here: after
+    /// the `SETTINGS` of the query are applied, and after the `CREATE` of the temporary table, which clears the
+    /// cache of its context.
+    QueryMetadataCachePtr query_metadata_cache;
+    if (refresh_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+    {
+        query_metadata_cache = std::make_shared<QueryMetadataCache>();
+        refresh_context->setQueryMetadataCache(query_metadata_cache);
+    }
+
     auto insert_query = make_intrusive<ASTInsertQuery>();
     insert_query->select = select_query;
     insert_query->setTable(target_table.table_name);
@@ -975,7 +988,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         columns->children.push_back(make_intrusive<ASTIdentifier>(name));
     insert_query->columns = std::move(columns);
 
-    return {std::move(insert_query), std::move(query_scope)};
+    return {std::move(insert_query), std::move(query_scope), std::move(query_metadata_cache)};
 }
 
 std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const

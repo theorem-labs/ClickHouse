@@ -851,7 +851,7 @@ protected:
     mutable ResetOnCopy<std::mutex> sample_block_cache_mutex;
 
     /// The cache of table snapshots of a query (`enable_shared_storage_snapshot_in_query`). `executeQuery` sets it
-    /// on the query context. Copies keep it and `makeQueryContext` drops it, so that a part of a query which runs
+    /// on the context it runs. Copies keep it and `makeQueryContext` drops it, so that a part of a query which runs
     /// in a query context of its own (the query of a `SQL SECURITY DEFINER` view) or after `executeQuery`
     /// released the cache (a refresh, the query of a materialized view for one inserted block) can carry
     /// the cache of that part to every context derived from it. See `getQueryMetadataCache`.

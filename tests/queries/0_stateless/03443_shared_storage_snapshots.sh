@@ -6,9 +6,16 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The second read of `events` waits in the artificial delay while `OPTIMIZE` merges its two parts.
-# Both reads take the same snapshot only if it is shared: then the query returns 1, otherwise 0.
+# The last snapshot of `events` that a query takes waits in the artificial delay while `OPTIMIZE` merges the
+# parts of `events`. All reads of `events` in the query use one snapshot only if it is shared: then the
+# query returns 1, otherwise 0.
 condition="(_part, _part_offset) IN (SELECT _part, _part_offset FROM events WHERE user_id = 2)"
+
+# The artificial delay before each snapshot of `events`, in seconds. The merge must finish inside one delay.
+delay=3
+injecting='Injecting {}ms artificial delay before taking storage snapshot'
+finished='Finished {}ms artificial delay before taking storage snapshot'
+out="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_race.out"
 
 definer_user="u_definer_${CLICKHOUSE_DATABASE}"
 reader_user="u_reader_${CLICKHOUSE_DATABASE}"
@@ -30,74 +37,92 @@ function create_events()
     "
 }
 
-# race <delay> <query> [client arguments...]
-# Runs the query in the background, merges the parts of `events` while its second read of `events` waits
-# in the artificial delay, and prints what the query printed.
+function now()
+{
+    $CLICKHOUSE_CLIENT --query "SELECT now64(6)"
+}
+
+# count_log <start> <message format string>
+# Prints the number of messages with this format string that the logger of `events` wrote since <start>.
+function count_log()
+{
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SYSTEM FLUSH LOGS text_log"
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT count() FROM system.text_log WHERE event_date >= yesterday() AND event_time_microseconds >= '$1' AND logger_name LIKE '${CLICKHOUSE_DATABASE}.events (%' AND message_format_string = '$2' SETTINGS max_rows_to_read = 0"
+}
+
+# count_snapshots <query> [client arguments...]
+# Prints the number of snapshots of `events` that the query takes.
+function count_snapshots()
+{
+    local query=$1 && shift
+    local start
+    start=$(now)
+    $CLICKHOUSE_CLIENT -nm "$@" --merge_tree_storage_snapshot_sleep_ms=1 --query "$query" > /dev/null
+    count_log "$start" "$injecting"
+}
+
+# race <snapshots> <query> [client arguments...]
+# Runs the query with the artificial delay before each snapshot of `events`. While its last snapshot, number
+# <snapshots>, waits in the delay, merges the parts of `events`. Prints what the query printed, or "missed"
+# if the merge did not finish inside that delay: then the result does not show whether the snapshot is shared.
 function race()
 {
-    local delay=$1 && shift
+    local snapshots=$1 && shift
     local query=$1 && shift
-
-    local client_args=( "$@" )
-    client_args+=( "--merge_tree_storage_snapshot_sleep_ms=$((delay*1000))" )
-
     local start
-    start=$($CLICKHOUSE_CLIENT --query "SELECT now64(6)")
+    start=$(now)
 
-    $CLICKHOUSE_CLIENT -nm "${client_args[@]}" --query "$query" &
-    PID=$!
+    $CLICKHOUSE_CLIENT -nm "$@" --merge_tree_storage_snapshot_sleep_ms=$((delay * 1000)) --query "$query" > "$out" 2>&1 &
+    local pid=$!
 
-    local found_delay=0
-    for _ in $( seq 1 $(((delay+1)*10)) ); do
-        ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SYSTEM FLUSH LOGS text_log"
-        # We need to wait until the second read will enter MergeTreeData::getStorageSnapshot(), and then before the artificial delay finishes inject OPTIMIZE
-        if [[ $(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT count() FROM system.text_log WHERE event_date >= yesterday() AND event_time_microseconds >= '$start' AND logger_name LIKE '${CLICKHOUSE_DATABASE}.events (%' AND message_format_string = 'Injecting {}ms artificial delay before taking storage snapshot' SETTINGS max_rows_to_read = 0") -ge 2 ]]; then
-            found_delay=1
+    local in_window=0
+    for _ in $(seq 1 $(((snapshots + 1) * delay * 10))); do
+        if [ "$(count_log "$start" "$injecting")" -ge "$snapshots" ]; then
+            in_window=1
             break
         fi
         sleep 0.1
     done
-    if [ $found_delay -eq 0 ]; then
-        wait $PID
-        echo "No delay has been injected"
-        return
+
+    if [ $in_window -eq 1 ]; then
+        $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE events FINAL"
+        # The last snapshot is taken after its delay: the merge is in the window only if that delay did not finish.
+        if [ "$(count_log "$start" "$finished")" -ge "$snapshots" ]; then
+            in_window=0
+        fi
     fi
 
-    $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE events FINAL"
-
-    # This will print the result of the query (depends on whether snapshot had been shared or not)
-    wait $PID
+    wait $pid
+    if [ $in_window -eq 1 ]; then
+        cat "$out"
+    else
+        echo "missed"
+    fi
 }
 
-# expect <name> <expected> <delay> <query> [client arguments...]
+# expect <name> <query> [client arguments...]
+# Prints the result of the query from the first run in which the merge lands in the delay of its last snapshot.
 function expect()
 {
     local name=$1 && shift
-    local expected=$1 && shift
-    local delay=$1 && shift
-
-    local result
+    local snapshots result
+    create_events
+    snapshots=$(count_snapshots "$@")
     for _ in {1..10}; do
         create_events
-        result=$(race "$delay" "$@")
-        if [ "$result" = "$expected" ]; then
+        result=$(race "$snapshots" "$@")
+        if [ "$result" != "missed" ]; then
             echo "$name: $result"
             return
         fi
     done
-
-    echo "$name: all iterations has been failed. Last result: $result"
+    echo "$name: the merge missed the delay in all 10 runs ($snapshots snapshots)"
 }
 
-function test_snapshot_shared()
+function test_direct()
 {
-    expect "With snapshot sharing enabled" 1 1 "SELECT count() FROM events WHERE $condition" --enable_shared_storage_snapshot_in_query=1
-}
-
-function test_snapshot_not_shared()
-{
-    # NOTE: when snapshot should not be shared, the test is sensitive to the merge_tree_storage_snapshot_sleep_ms
-    expect "With snapshot sharing disabled" 0 7 "SELECT count() FROM events WHERE $condition" --enable_shared_storage_snapshot_in_query=0
+    expect "With snapshot sharing enabled" "SELECT count() FROM events WHERE $condition" --enable_shared_storage_snapshot_in_query=1
+    expect "With snapshot sharing disabled" "SELECT count() FROM events WHERE $condition" --enable_shared_storage_snapshot_in_query=0
 }
 
 function setup_views()
@@ -113,6 +138,7 @@ function setup_views()
 
     CREATE VIEW v_definer DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT count() FROM events WHERE $condition;
     CREATE VIEW v_definer_all DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT count() FROM events;
+    CREATE VIEW v_definer_rows DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT _part, _part_offset FROM events;
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.v_definer TO $definer_user;
     CREATE VIEW v_invoker_over_definer SQL SECURITY INVOKER AS SELECT * FROM v_definer;
     CREATE VIEW v_definer_over_definer DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT * FROM v_definer;
@@ -125,18 +151,25 @@ function test_views()
 {
     setup_views
 
-    echo "Rows the definer sees: $($CLICKHOUSE_CLIENT --query "SELECT * FROM v_definer_all")"
+    # One snapshot, two identities: the query reads both rows, the definer reads only the row its policy allows.
+    echo "Rows the invoker and the definer see in one query: $($CLICKHOUSE_CLIENT --enable_shared_storage_snapshot_in_query=1 --query "SELECT (SELECT count() FROM events), (SELECT * FROM v_definer_all)")"
     echo "The reader reads the table: $($CLICKHOUSE_CLIENT --user "$reader_user" --query "SELECT count() FROM events" 2>&1 | grep -c ACCESS_DENIED) ACCESS_DENIED"
 
-    expect "DEFINER view, snapshot sharing enabled" 1 1 "SELECT * FROM v_definer" --enable_shared_storage_snapshot_in_query=1
-    expect "DEFINER view, snapshot sharing disabled" 0 7 "SELECT * FROM v_definer" --enable_shared_storage_snapshot_in_query=0
-    expect "INVOKER view over a DEFINER view, snapshot sharing enabled" 1 1 "SELECT * FROM v_invoker_over_definer" --enable_shared_storage_snapshot_in_query=1
-    expect "DEFINER view over a DEFINER view, snapshot sharing enabled" 1 1 "SELECT * FROM v_definer_over_definer" --enable_shared_storage_snapshot_in_query=1
-    expect "Restricted reader of a DEFINER view, snapshot sharing enabled" 1 1 "SELECT * FROM v_definer_over_definer" --user "$reader_user" --enable_shared_storage_snapshot_in_query=1
+    expect "DEFINER view, snapshot sharing enabled" "SELECT * FROM v_definer" --enable_shared_storage_snapshot_in_query=1
+    expect "DEFINER view, snapshot sharing disabled" "SELECT * FROM v_definer" --enable_shared_storage_snapshot_in_query=0
+    expect "INVOKER view over a DEFINER view, snapshot sharing enabled" "SELECT * FROM v_invoker_over_definer" --enable_shared_storage_snapshot_in_query=1
+    expect "DEFINER view over a DEFINER view, snapshot sharing enabled" "SELECT * FROM v_definer_over_definer" --enable_shared_storage_snapshot_in_query=1
+    expect "Restricted reader of a DEFINER view, snapshot sharing enabled" "SELECT * FROM v_definer_over_definer" --user "$reader_user" --enable_shared_storage_snapshot_in_query=1
+
+    # One read of `events` in the query, the other in the body of a DEFINER view.
+    local around="SELECT count() FROM events WHERE (_part, _part_offset) IN (SELECT * FROM v_definer_rows)"
+    expect "A read in the query and a read in a DEFINER view, snapshot sharing enabled" "$around" --enable_shared_storage_snapshot_in_query=1
+    expect "A read in the query and a read in a DEFINER view, snapshot sharing disabled" "$around" --enable_shared_storage_snapshot_in_query=0
 
     $CLICKHOUSE_CLIENT -nm --query "
     DROP VIEW v_definer_over_definer;
     DROP VIEW v_invoker_over_definer;
+    DROP VIEW v_definer_rows;
     DROP VIEW v_definer_all;
     DROP VIEW v_definer;
     DROP ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
@@ -155,44 +188,32 @@ function refresh_twice()
     CREATE MATERIALIZED VIEW rmv REFRESH AFTER 1 YEAR APPEND (t DateTime64(6), c UInt64) ENGINE = MergeTree ORDER BY t EMPTY
     DEFINER = CURRENT_USER SQL SECURITY DEFINER
     AS SELECT now64(6) AS t, count() AS c FROM events WHERE $condition
-    SETTINGS enable_shared_storage_snapshot_in_query = $sharing, merge_tree_storage_snapshot_sleep_ms = $((sharing ? 1000 : 7000));
+    SETTINGS enable_shared_storage_snapshot_in_query = $sharing, merge_tree_storage_snapshot_sleep_ms = $((delay * 1000));
     "
 
-    local delay=$((sharing ? 1 : 7))
     local refresh="SYSTEM REFRESH VIEW rmv; SYSTEM WAIT VIEW rmv; SELECT argMax(c, t) FROM rmv"
-    local first second
-    first=$(race "$delay" "$refresh")
+    local snapshots first second
+    snapshots=$(count_snapshots "$refresh")
+    first=$(race "$snapshots" "$refresh")
     $CLICKHOUSE_CLIENT --query "INSERT INTO events VALUES (2, 300)"
-    second=$(race "$delay" "$refresh")
+    second=$(race "$snapshots" "$refresh")
     echo "$first $second"
 }
 
 function test_refresh()
 {
-    local result
-    for _ in {1..10}; do
-        create_events
-        result=$(refresh_twice 1)
-        if [ "$result" = "1 2" ]; then
-            echo "Two refreshes, snapshot sharing enabled: $result"
-            break
-        fi
+    local sharing name result
+    for sharing in 1 0; do
+        name="Two refreshes, snapshot sharing $([ "$sharing" -eq 1 ] && echo enabled || echo disabled)"
+        for _ in {1..10}; do
+            create_events
+            result=$(refresh_twice "$sharing")
+            if [[ "$result" != *missed* ]]; then
+                break
+            fi
+        done
+        echo "$name: $result"
     done
-    if [ "$result" != "1 2" ]; then
-        echo "Two refreshes, snapshot sharing enabled: all iterations has been failed. Last result: $result"
-    fi
-
-    for _ in {1..10}; do
-        create_events
-        result=$(refresh_twice 0)
-        if [ "$result" = "0 0" ]; then
-            echo "Two refreshes, snapshot sharing disabled: $result"
-            break
-        fi
-    done
-    if [ "$result" != "0 0" ]; then
-        echo "Two refreshes, snapshot sharing disabled: all iterations has been failed. Last result: $result"
-    fi
 
     $CLICKHOUSE_CLIENT --query "DROP VIEW rmv"
 }
@@ -209,8 +230,8 @@ function test_insert_triggered_view()
     "
 
     local insert="INSERT INTO src VALUES (1); SELECT argMax(c, t) FROM dst"
-    expect "Insert-triggered DEFINER view, snapshot sharing enabled" 1 1 "$insert" --enable_shared_storage_snapshot_in_query=1
-    expect "Insert-triggered DEFINER view, snapshot sharing disabled" 0 7 "$insert" --enable_shared_storage_snapshot_in_query=0
+    expect "Insert-triggered DEFINER view, snapshot sharing enabled" "$insert" --enable_shared_storage_snapshot_in_query=1
+    expect "Insert-triggered DEFINER view, snapshot sharing disabled" "$insert" --enable_shared_storage_snapshot_in_query=0
 
     $CLICKHOUSE_CLIENT -nm --query "
     DROP VIEW mv;
@@ -219,10 +240,10 @@ function test_insert_triggered_view()
     "
 }
 
-test_snapshot_shared
-test_snapshot_not_shared
+test_direct
 test_views
 test_refresh
 test_insert_triggered_view
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE events"
+rm -f "$out"

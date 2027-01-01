@@ -1,12 +1,14 @@
 With snapshot sharing enabled: 1
 With snapshot sharing disabled: 0
-Rows the definer sees: 1
+Rows the invoker and the definer see in one query: 2	1
 The reader reads the table: 1 ACCESS_DENIED
 DEFINER view, snapshot sharing enabled: 1
 DEFINER view, snapshot sharing disabled: 0
 INVOKER view over a DEFINER view, snapshot sharing enabled: 1
 DEFINER view over a DEFINER view, snapshot sharing enabled: 1
 Restricted reader of a DEFINER view, snapshot sharing enabled: 1
+A read in the query and a read in a DEFINER view, snapshot sharing enabled: 1
+A read in the query and a read in a DEFINER view, snapshot sharing disabled: 0
 Two refreshes, snapshot sharing enabled: 1 2
 Two refreshes, snapshot sharing disabled: 0 0
 Insert-triggered DEFINER view, snapshot sharing enabled: 1
