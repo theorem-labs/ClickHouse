@@ -85,8 +85,9 @@ CREATE TABLE mv_dst (c UInt64) ENGINE = MergeTree ORDER BY tuple();
 CREATE MATERIALIZED VIEW mv TO mv_dst DEFINER = CURRENT_USER SQL SECURITY DEFINER
 AS SELECT (SELECT count() FROM events WHERE $condition) AS c FROM src;
 "
-$CLICKHOUSE_CLIENT --log_comment insert_triggered_shared --enable_shared_storage_snapshot_in_query 1 --query "INSERT INTO src VALUES (1)"
-$CLICKHOUSE_CLIENT --log_comment insert_triggered_not_shared --enable_shared_storage_snapshot_in_query 0 --query "INSERT INTO src VALUES (1)"
+# Not an asynchronous insert: its flush would run the view in a query of its own, logged in another database.
+$CLICKHOUSE_CLIENT --log_comment insert_triggered_shared --async_insert 0 --enable_shared_storage_snapshot_in_query 1 --query "INSERT INTO src VALUES (1)"
+$CLICKHOUSE_CLIENT --log_comment insert_triggered_not_shared --async_insert 0 --enable_shared_storage_snapshot_in_query 0 --query "INSERT INTO src VALUES (1)"
 $CLICKHOUSE_CLIENT --query "SELECT 'Insert-triggered', groupArray(c) FROM mv_dst"
 
 $CLICKHOUSE_CLIENT -nm --query "
