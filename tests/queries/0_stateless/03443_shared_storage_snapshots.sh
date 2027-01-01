@@ -135,6 +135,8 @@ function setup_views()
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.events TO $definer_user;
     -- The definer sees only the rows of user 2: the shared snapshot must not lift its row policy.
     CREATE ROW POLICY OR REPLACE p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events USING user_id = 2 TO $definer_user;
+    -- Every other user sees all rows (and does not hit throw_on_unmatched_row_policies).
+    CREATE ROW POLICY OR REPLACE p_all_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events USING 1 TO ALL EXCEPT $definer_user;
 
     CREATE VIEW v_definer DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT count() FROM events WHERE $condition;
     CREATE VIEW v_definer_all DEFINER = $definer_user SQL SECURITY DEFINER AS SELECT count() FROM events;
@@ -153,13 +155,17 @@ function test_views()
 
     # One snapshot, two identities: the query reads both rows, the definer reads only the row its policy allows.
     echo "Rows the invoker and the definer see in one query: $($CLICKHOUSE_CLIENT --enable_shared_storage_snapshot_in_query=1 --query "SELECT (SELECT count() FROM events), (SELECT * FROM v_definer_all)")"
-    echo "The reader reads the table: $($CLICKHOUSE_CLIENT --user "$reader_user" --query "SELECT count() FROM events" 2>&1 | grep -c ACCESS_DENIED) ACCESS_DENIED"
+    echo "The reader reads the table: $($CLICKHOUSE_CLIENT --user "$reader_user" --query "SELECT count() FROM events" 2>&1 | grep -q ACCESS_DENIED && echo ACCESS_DENIED)"
 
     expect "DEFINER view, snapshot sharing enabled" "SELECT * FROM v_definer" --enable_shared_storage_snapshot_in_query=1
     expect "DEFINER view, snapshot sharing disabled" "SELECT * FROM v_definer" --enable_shared_storage_snapshot_in_query=0
-    expect "INVOKER view over a DEFINER view, snapshot sharing enabled" "SELECT * FROM v_invoker_over_definer" --enable_shared_storage_snapshot_in_query=1
-    expect "DEFINER view over a DEFINER view, snapshot sharing enabled" "SELECT * FROM v_definer_over_definer" --enable_shared_storage_snapshot_in_query=1
-    expect "Restricted reader of a DEFINER view, snapshot sharing enabled" "SELECT * FROM v_definer_over_definer" --user "$reader_user" --enable_shared_storage_snapshot_in_query=1
+    local sharing state
+    for sharing in 1 0; do
+        state=$([ "$sharing" -eq 1 ] && echo enabled || echo disabled)
+        expect "INVOKER view over a DEFINER view, snapshot sharing $state" "SELECT * FROM v_invoker_over_definer" --enable_shared_storage_snapshot_in_query=$sharing
+        expect "DEFINER view over a DEFINER view, snapshot sharing $state" "SELECT * FROM v_definer_over_definer" --enable_shared_storage_snapshot_in_query=$sharing
+        expect "Restricted reader of a DEFINER view, snapshot sharing $state" "SELECT * FROM v_definer_over_definer" --user "$reader_user" --enable_shared_storage_snapshot_in_query=$sharing
+    done
 
     # One read of `events` in the query, the other in the body of a DEFINER view.
     local around="SELECT count() FROM events WHERE (_part, _part_offset) IN (SELECT * FROM v_definer_rows)"
@@ -173,6 +179,7 @@ function test_views()
     DROP VIEW v_definer_all;
     DROP VIEW v_definer;
     DROP ROW POLICY p_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
+    DROP ROW POLICY p_all_${CLICKHOUSE_DATABASE} ON ${CLICKHOUSE_DATABASE}.events;
     DROP USER $definer_user, $reader_user;
     "
 }
