@@ -10,7 +10,7 @@ around_definer_shared: 1
 around_definer_not_shared: 1
 Refreshes	1	[1,2]
 Refreshes	0	[1,2]
-Insert-triggered	[1,1]
+Insert-triggered	[2,2]
 around_definer_not_shared	0
 around_definer_shared	1
 definer_not_shared	0

@@ -92,12 +92,14 @@ $CLICKHOUSE_CLIENT --query "SELECT 'Insert-triggered', groupArray(c) FROM mv_dst
 $CLICKHOUSE_CLIENT -nm --query "
 SYSTEM FLUSH LOGS query_log;
 
-SELECT log_comment, ProfileEvents['SharedStorageSnapshotReused'] > 0
+-- A definer view logs its inner query as its own row with the same log_comment, so take the maximum over the rows.
+SELECT log_comment, max(ProfileEvents['SharedStorageSnapshotReused'] > 0)
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('definer_shared', 'definer_not_shared', 'invoker_over_definer_shared', 'definer_over_definer_shared',
                         'reader_shared', 'reader_not_shared', 'around_definer_shared', 'around_definer_not_shared',
                         'insert_triggered_shared', 'insert_triggered_not_shared')
+GROUP BY log_comment
 ORDER BY log_comment;
 
 -- The refreshes are logged as internal INSERT queries into the target table.
