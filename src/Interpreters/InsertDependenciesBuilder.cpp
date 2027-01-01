@@ -35,6 +35,7 @@
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/QueryExecutionCounters.h>
+#include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/QueryViewsLog.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InsertDeduplication.h>
@@ -111,6 +112,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_case_insensitive_syntax;
+    extern const SettingsBool enable_shared_storage_snapshot_in_query;
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
@@ -700,6 +702,17 @@ private:
         QueryPipelineBuilder pipeline;
 
         {
+            /// The query of the view runs for each inserted block, after `executeQuery` of the INSERT released the cache
+            /// of table snapshots of its query (`enable_shared_storage_snapshot_in_query`). Own one for the planning of
+            /// this run, so that every read of one table in it uses one snapshot, as in `INSERT ... SELECT`. One run, not
+            /// the whole INSERT: a long INSERT would keep old parts alive, and its later blocks would not see new data.
+            QueryMetadataCachePtr query_metadata_cache;
+            if (local_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+            {
+                query_metadata_cache = std::make_shared<QueryMetadataCache>();
+                local_context->setQueryMetadataCache(query_metadata_cache);
+            }
+
             /// Mark this region to avoid counting the `QueryExecutionCounters` metrics several times:
             /// the pipeline is built again for every source block.
             QueryExecutionCounters::RepeatedPipelineBuildScope repeated_build_scope(view_id.getFullTableName());

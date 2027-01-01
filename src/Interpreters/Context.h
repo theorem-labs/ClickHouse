@@ -863,7 +863,12 @@ protected:
     mutable ResetOnCopy<SampleBlockCache> sample_block_cache;
     mutable ResetOnCopy<std::mutex> sample_block_cache_mutex;
 
-    ResetOnCopy<QueryMetadataCacheWeakPtr> query_metadata_cache;
+    /// The cache of table snapshots of a query (`enable_shared_storage_snapshot_in_query`). `executeQuery` sets it
+    /// on the query context. Copies keep it and `makeQueryContext` drops it, so that a part of a query which runs
+    /// in a query context of its own (the query of a `SQL SECURITY DEFINER` view) or after `executeQuery`
+    /// released the cache (a refresh, the query of a materialized view for one inserted block) can carry
+    /// the cache of that part to every context derived from it. See `getQueryMetadataCache`.
+    QueryMetadataCacheWeakPtr query_metadata_cache;
     ResetOnCopy<QueryPlanLogCapturePtr> query_plan_log_capture;
 
     NameToNameMap query_parameters;   /// Dictionary with query parameters for prepared statements.

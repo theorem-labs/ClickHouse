@@ -212,6 +212,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     else
         new_context->setClientInfo(context->getClientInfo());
     new_context->makeQueryContext();
+    /// A part of the outer query: read each table from the snapshot the outer query reads it from
+    /// (`enable_shared_storage_snapshot_in_query`). The identity, the access rights and the row policies are
+    /// still those of this context: a snapshot holds the parts of a table, not who may read them.
+    if (context->hasQueryContext())
+        new_context->setQueryMetadataCache(context->getQueryMetadataCache());
     new_context->setSQLSecurityOverriddenBody(true);
 
     const auto & database = context->getCurrentDatabase();

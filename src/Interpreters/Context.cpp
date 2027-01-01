@@ -4974,6 +4974,8 @@ void Context::makeQueryContext()
     /// A new query gets its own scheduling group on first use; its parts join it with `setParentSchedulingGroup`.
     scheduling_group.reset();
     parent_scheduling_group.reset();
+    /// A new query takes its own table snapshots; the part of a query that shares them sets the cache again.
+    query_metadata_cache.reset();
 
     /// A context that becomes a query context without going through a client-facing handshake -
     /// server-initiated queries such as background flushes of `Buffer` tables, streaming consumers
@@ -9949,6 +9951,9 @@ std::pair<Context::SampleBlockCache *, std::unique_lock<std::mutex>> Context::ge
 
 QueryMetadataCachePtr Context::getQueryMetadataCache() const
 {
+    /// A context that carries the cache of the part of the query it runs takes it first.
+    if (auto cache = query_metadata_cache.lock())
+        return cache;
     chassert(hasQueryContext());
     return getQueryContext()->query_metadata_cache.lock();
 }
