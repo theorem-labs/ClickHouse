@@ -15,6 +15,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/parseQuery.h>
+#include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnString.h>
 #include <Common/typeid_cast.h>
@@ -104,9 +105,15 @@ static bool matchColumnEqualsStringLiteral(const IAST & ast, std::string_view co
 
 /// `KILL QUERY` is deliberately not required here: its holder's ordinary path also throws for want of that
 /// `SELECT`, so requiring it would let granting a privilege take an ability away.
+/// `access_control_improvements.kill_query_by_id_requires_processes_grant` turns this path off: the statement then reads
+/// `system.processes` as the caller like any other, so clients that share a user and lack that `SELECT` cannot cancel
+/// each other's queries by id.
 static std::optional<SelfKillTarget> trySelfKillTarget(const ASTKillQueryQuery & query, const ContextPtr & context)
 {
     if (query.type != ASTKillQueryQuery::Type::Query || !query.where_expression)
+        return {};
+
+    if (context->getAccessControl().doesKillQueryByIdRequireProcessesGrant())
         return {};
 
     String query_id;
